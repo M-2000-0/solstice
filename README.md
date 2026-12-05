@@ -1,5 +1,7 @@
 # solstice
 
+[![CI](https://github.com/M-2000-0/solstice/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-2000-0/solstice/actions/workflows/ci.yml)
+
 A recurrence engine that treats daylight saving time as a first-class correctness problem, in ~250 lines of dependency-free Python.
 
 **The failure it prevents:** daily 09:00 meetings that silently drift by an hour, monthly reports that fire twice in November, and jobs scheduled in the 02:00–03:00 window that never run at all. Calendar math is where most scheduling bugs in SaaS actually live.
@@ -44,4 +46,8 @@ python -m unittest discover -s tests -v
 
 The suite pins exact UTC instants across six zones and transitions: New York spring-forward and fall-back, Sydney fall-back (southern hemisphere), Lord Howe's 30-minute shift, Sao Paulo's abolished midnight DST, month-end and ordinal weekday rules, and UNTIL inclusivity.
 
-Status: working, tests passing.
+Status: passing — 13 tests on CI ([run history](https://github.com/M-2000-0/solstice/actions)).
+
+---
+
+Part of a ten-repo systems portfolio — [M-2000-0](https://github.com/M-2000-0). MIT licensed.
