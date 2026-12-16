@@ -38,6 +38,12 @@ def parse(text: str) -> Rule:
             raise ValueError(f"bad RRULE segment: {chunk!r}")
         parts[key.strip().upper()] = value.strip()
 
+    unsupported = set(parts) - {"FREQ", "INTERVAL", "BYDAY", "COUNT", "UNTIL"}
+    if unsupported:
+        raise ValueError(
+            f"unsupported RRULE part(s): {', '.join(sorted(unsupported))}"
+        )
+
     freq = parts.get("FREQ", "").upper()
     if freq not in ("DAILY", "WEEKLY", "MONTHLY"):
         raise ValueError(f"unsupported FREQ: {freq!r}")
@@ -148,9 +154,12 @@ def occurrences(
 
 def _dates(start: date, rule: Rule):
     if rule.freq == "DAILY":
+        weekdays = {wd for _, wd in rule.byday}
         step = 0
         while True:
-            yield start + timedelta(days=step * rule.interval)
+            day = start + timedelta(days=step * rule.interval)
+            if not weekdays or day.weekday() in weekdays:
+                yield day
             step += 1
         return
 

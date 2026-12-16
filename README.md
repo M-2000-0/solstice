@@ -2,35 +2,70 @@
 
 [![CI](https://github.com/M-2000-0/solstice/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/M-2000-0/solstice/actions/workflows/ci.yml)
 
-Python 3.12 · ~220 lines of source · standard library only (`zoneinfo`)
+A small recurrence (RRULE) engine that treats daylight saving time as the
+correctness problem it is. Python 3.12, standard library only (`zoneinfo`),
+~235 lines of source.
 
-A recurrence engine that treats daylight saving time as a first-class correctness problem.
+Most schedulers start from an absolute UTC instant and add 24 hours at a time.
+That is how a 09:00 standup quietly becomes 08:00 the week after a clock change,
+and how a job in the 02:00–03:00 window stops running once a year. `solstice`
+takes the opposite approach: it works in **local wall-clock time**, then converts
+each occurrence to an instant exactly once.
 
-**The failure it prevents:** daily 09:00 meetings that silently drift by an hour, monthly reports that fire twice in November, and jobs scheduled in the 02:00–03:00 window that never run at all. Calendar math is where most scheduling bugs in SaaS actually live.
+## Wall time first, instant second
 
-## The policy, stated explicitly
+A rule is expanded as *naive local dates + the original wall time* (`09:00`,
+`09:00`, `09:00`, …). Each of those wall times is then resolved against the IANA
+database to an absolute instant. The interesting cases are the two where a wall
+time does not map cleanly onto the timeline:
 
-Occurrences are generated as **local wall-clock times**, then resolved to absolute instants:
-
-| Situation | Behavior |
+| Wall time… | Result |
 |---|---|
-| Wall time exists once | Fire at that instant |
-| Wall time falls in a spring-forward gap | Shift forward by the gap (02:30 → 03:30) and flag `shifted` |
-| Wall time occurs twice at fall-back | Fire once, at the earlier instant, flag `ambiguous` |
-| Monthly rule with day 31 | Skip months without that day (no rollover into the next month) |
+| exists exactly once | fires at that instant |
+| falls in a spring-forward gap | shifts forward past the gap (02:30 → 03:30), `shifted=True` |
+| occurs twice at fall-back | fires once, at the earlier instant, `ambiguous=True` |
+| is a month-end day with no such date that month (e.g. the 31st) | that month is skipped, never rolled over |
 
-Silent deduplication is deliberate: firing twice is usually worse than firing late.
+Fire-once-at-the-first-instant is a deliberate choice: a duplicate job is
+usually worse than a slightly early one, and callers who care can see
+`ambiguous`.
 
-## Design notes
+## Finding the gap without comparing offsets
 
-- **Gap detection is not an offset comparison.** Comparing UTC offsets before and after a transition gets Lord Howe's 30-minute shift wrong. Instead, each naive wall time is interpreted with `fold=0` and `fold=1` and converted back to local time: if both round-trip to the same wall time it is an overlap, if neither does it is a gap, and if one does it is an ordinary instant. The zone database supplies the offsets; the logic only asks whether an instant maps back to the wall time requested.
-- **The schedule lives in wall time.** Recurrence dates are generated as calendar dates and combined with the original wall time, so a 09:00 meeting stays at 09:00 after a transition instead of drifting an hour. Only the final step resolves to an instant.
-- **Deduplication is on the instant, not the rule output.** Every resolved instant is recorded in a set, so a rule whose wall times collapse onto the same instant after resolution fires once — the fall-back hour cannot double-fire even when the zone has an unusual transition.
-- **Refusing is part of the API.** Unsupported frequencies, ordinal `BYDAY` outside monthly rules, and `INTERVAL < 1` raise `ValueError`; the engine never silently approximates a rule it was not built for.
+The obvious way to detect a DST transition is to compare the UTC offset before
+and after it. That quietly breaks on zones whose shift is not a whole hour —
+Lord Howe Island moves by **30 minutes**, so "the offset changed" is not the
+same question as "does this wall time exist?"
 
-## Supported subset
+Instead, `resolve()` asks the zone database directly. It interprets the naive
+wall time with `fold=0` and with `fold=1`, converts each to UTC, and converts
+back:
 
-`FREQ=DAILY|WEEKLY|MONTHLY`, `INTERVAL`, `BYDAY` (including `2TU`, `-1FR`), `COUNT`, `UNTIL` (UTC, inclusive). Anything else raises `ValueError` rather than guessing.
+- both folds round-trip to the requested wall time → the time occurs **twice**
+  (overlap);
+- neither round-trips → the time does **not exist** (gap);
+- otherwise → an ordinary instant.
+
+The zone data supplies the offsets; the code only checks whether an instant maps
+back to the wall time that was asked for. That single rule gets New York right,
+gets Lord Howe's half-hour shift right, and does not need to special-case the
+southern hemisphere or zones that have abolished midnight DST.
+
+Repeated instants are also de-duplicated: every resolved instant is recorded, so
+a rule whose occurrences collapse onto the same instant after resolution still
+fires once.
+
+## Supported subset — and what it refuses
+
+Supported: `FREQ=DAILY|WEEKLY|MONTHLY`, `INTERVAL`, `BYDAY` (including
+ordinals such as `2TU` and `-1FR`, and as a weekday *filter* when combined with
+`FREQ=DAILY`), `COUNT`, and `UNTIL` (interpreted as UTC, inclusive).
+
+Everything else is refused with `ValueError` rather than approximated: an
+unknown frequency, an unknown rule part such as `BYMONTH` or `WKST`, an ordinal
+`BYDAY` on a non-monthly rule, or `INTERVAL`/`COUNT` below 1. Silently ignoring
+a part would mean running a *different* rule than the one that was written, so
+the parser rejects parts it does not implement.
 
 ## Quickstart
 
@@ -44,8 +79,8 @@ for slot in occurrences(datetime(2024, 1, 9, 9, 0), "America/New_York", rule):
     print(slot.wall, "->", slot.utc, flag)
 ```
 
-The start time is naive local time in the target zone; pass an aware datetime to
-anchor it explicitly.
+A naive start time is read as local time in the target zone; pass an
+aware datetime to anchor it explicitly.
 
 ## Tests
 
@@ -53,10 +88,12 @@ anchor it explicitly.
 python -m unittest discover -s tests -v
 ```
 
-The suite pins exact UTC instants across six zones and transitions: New York spring-forward and fall-back, Sydney fall-back (southern hemisphere), Lord Howe's 30-minute shift, Sao Paulo's abolished midnight DST, month-end and ordinal weekday rules, and UNTIL inclusivity.
+15 tests, all passing. They pin exact UTC instants across five zones:
+New York (spring-forward and fall-back), Sydney's southern-hemisphere
+fall-back, Lord Howe's 30-minute shift, and São Paulo's abolished midnight DST,
+plus month-end and ordinal-weekday rules, `BYDAY` filtering on daily rules,
+`UNTIL` inclusivity, and the refusals above.
 
-Status: passing — 13 tests on CI ([run history](https://github.com/M-2000-0/solstice/actions)).
+## License
 
----
-
-Part of a ten-repo systems portfolio — [M-2000-0](https://github.com/M-2000-0). MIT licensed.
+MIT. See [LICENSE](LICENSE).

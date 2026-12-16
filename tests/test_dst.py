@@ -42,6 +42,20 @@ class DailyAcrossTransitions(unittest.TestCase):
         self.assertEqual(got[1].utc, datetime(2024, 11, 4, 6, 30, tzinfo=timezone.utc))
         self.assertFalse(got[1].ambiguous)
 
+    def test_byday_limits_daily_frequency(self):
+        # BYDAY on a DAILY rule is a filter, not decoration: only the named
+        # weekdays fire. This used to be silently ignored (every day fired).
+        start = datetime(2024, 3, 4, 9, 0, tzinfo=ZoneInfo("America/New_York"))
+        got = run(start, "America/New_York", "FREQ=DAILY;BYDAY=MO,WE,FR;COUNT=5")
+        self.assertEqual(
+            [o.wall.date().isoformat() for o in got],
+            ["2024-03-04", "2024-03-06", "2024-03-08", "2024-03-11", "2024-03-13"],
+        )
+        # The filtered wall clock still survives the spring-forward on 03-10.
+        self.assertTrue(all(o.wall.strftime("%H:%M") == "09:00" for o in got))
+        self.assertEqual(got[3].utc, datetime(2024, 3, 11, 13, 0, tzinfo=timezone.utc))
+        self.assertEqual(got[4].utc, datetime(2024, 3, 13, 13, 0, tzinfo=timezone.utc))
+
 
 class MonthlyRules(unittest.TestCase):
     def test_second_tuesday_crosses_dst(self):
@@ -125,6 +139,18 @@ class LimitsAndParsing(unittest.TestCase):
             "FREQ=MONTHLY;BYDAY=0TU",
             "FREQ=DAILY;INTERVAL=0",
             "FREQ=DAILY;COUNT=0",
+        ]:
+            with self.assertRaises(ValueError, msg=text):
+                parse(text)
+
+    def test_unsupported_parts_raise(self):
+        # Parts the engine does not implement must be refused, never ignored
+        # (ignoring BYMONTH/WKST would silently approximate a different rule).
+        for text in [
+            "FREQ=DAILY;WKST=SU",
+            "FREQ=MONTHLY;BYMONTH=3",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1",
+            "FREQ=DAILY;BOGUS=1",
         ]:
             with self.assertRaises(ValueError, msg=text):
                 parse(text)
